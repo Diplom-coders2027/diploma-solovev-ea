@@ -17,7 +17,8 @@ interface AudioItem {
   createdAt: string;
 }
 
-const API = 'http://localhost:3000';
+import { API_URL as API } from '../api';
+
 
 const persons = ref<Person[]>([]);
 const audiosByPerson = ref<Record<number, AudioItem[]>>({});

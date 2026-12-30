@@ -5,7 +5,8 @@ import axios from 'axios';
 import SettingsMenu from '../components/SettingsMenu.vue';
 
 const router = useRouter();
-const API = 'http://localhost:3000';
+import { API_URL as API } from '../api';
+
 
 // Графика на главной: поколения «по орбитам» вокруг одного человека.
 // Углы в градусах, радиус — расстояние от центра в системе viewBox 420×340.

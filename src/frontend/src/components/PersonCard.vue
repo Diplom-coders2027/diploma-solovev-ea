@@ -1,12 +1,18 @@
 <script setup lang="ts">
+import { computed } from 'vue';
+import { API_URL as API } from '../api';
+
 interface Person {
   id: number;
   name: string;
   birthDate: string | null;
+  deathDate?: string | null;
+  birthPlace?: string | null;
+  bio?: string | null;
   photoUrl: string | null;
 }
 
-defineProps<{
+const props = defineProps<{
   data: Person;
   highlighted?: boolean;
 }>();
@@ -16,8 +22,6 @@ const emit = defineEmits<{
   (e: 'edit'): void;
 }>();
 
-const API = 'http://localhost:3000';
-
 function getPhotoUrl(url: string | null): string | null {
   if (!url) return null;
   return `${API}${url}`;
@@ -26,6 +30,16 @@ function getPhotoUrl(url: string | null): string | null {
 function getInitial(name: string): string {
   return name.charAt(0).toUpperCase();
 }
+
+const displayDates = computed(() => {
+  const b = props.data.birthDate;
+  const d = props.data.deathDate;
+  if (!b && !d) return null;
+  if (b && d) {
+    return `${b.slice(0, 4)} — ${d.slice(0, 4)}`;
+  }
+  return b || `ум. ${d}`;
+});
 </script>
 
 <template>
@@ -39,7 +53,7 @@ function getInitial(name: string): string {
       <button
         class="action-btn edit"
         @click.stop="emit('edit')"
-        title="Редактировать"
+        title="Открыть карточку и редактировать"
         :aria-label="`Редактировать: ${data.name}`"
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" /></svg>
@@ -62,8 +76,8 @@ function getInitial(name: string): string {
     </div>
 
     <div class="plate">
-      <div class="name">{{ data.name }}</div>
-      <div v-if="data.birthDate" class="date">{{ data.birthDate }}</div>
+      <div class="name" :title="data.name">{{ data.name }}</div>
+      <div v-if="displayDates" class="date">{{ displayDates }}</div>
     </div>
   </div>
 </template>
@@ -155,7 +169,6 @@ function getInitial(name: string): string {
   color: #fff;
 }
 
-/* Круглый портрет с градиентным кольцом; на наведении кольцо вращается */
 .ring {
   position: relative;
   width: 84px;
@@ -203,7 +216,6 @@ function getInitial(name: string): string {
   font-weight: 500;
 }
 
-/* Подпись */
 .plate {
   margin-top: 9px;
   width: 100%;

@@ -4,6 +4,8 @@ export interface GedcomPerson {
   xref: string;
   name: string;
   birthDate: string | null;
+  deathDate: string | null;
+  birthPlace: string | null;
   parentXrefs: string[];
 }
 
@@ -17,29 +19,28 @@ interface GedcomNode {
   children?: GedcomNode[];
 }
 
+function decodeGedcomBuffer(buffer: Buffer): string {
+  const utf8Text = buffer.toString('utf8');
+  if (/1\s+CHAR\s+(ANSI|WINDOWS-1251|CP1251)/i.test(utf8Text) || utf8Text.includes('\uFFFD')) {
+    return new TextDecoder('windows-1251').decode(buffer);
+  }
+  return utf8Text;
+}
+
 export function parseGedcomFile(buffer: Buffer): {
   persons: GedcomPerson[];
 } {
-  const text = buffer.toString('utf8');
-
+  const text = decodeGedcomBuffer(buffer);
   const data = parse(text);
-
-
 
   let records: GedcomNode[] = [];
 
-if (Array.isArray(data)) {
-  records = data;
-} else if (data && typeof data === 'object' && 'children' in data) {
-  // parse-gedcom вернул корневой узел — записи внутри children
-  records = (data as any).children || [];
-} else if (data && typeof data === 'object' && 'records' in data) {
-  records = (data as any).records || [];
-}
-
-  console.log('📊 RECORDS COUNT:', records.length);
-
-  if (records.length > 0) {
+  if (Array.isArray(data)) {
+    records = data;
+  } else if (data && typeof data === 'object' && 'children' in data) {
+    records = (data as { children?: GedcomNode[] }).children || [];
+  } else if (data && typeof data === 'object' && 'records' in data) {
+    records = (data as { records?: GedcomNode[] }).records || [];
   }
 
   const persons: GedcomPerson[] = [];
@@ -89,6 +90,8 @@ function parseIndividual(record: GedcomNode): GedcomPerson | null {
 
   let name = 'Без имени';
   let birthDate: string | null = null;
+  let deathDate: string | null = null;
+  let birthPlace: string | null = null;
 
   const children = record.children || [];
 
@@ -100,16 +103,25 @@ function parseIndividual(record: GedcomNode): GedcomPerson | null {
       for (const bc of birthChildren) {
         if (bc.type === 'DATE' && bc.value) {
           birthDate = convertGedcomDate(bc.value);
+        } else if (bc.type === 'PLAC' && bc.value) {
+          birthPlace = bc.value.trim() || null;
+        }
+      }
+    } else if (child.type === 'DEAT') {
+      const deathChildren = child.children || [];
+      for (const dc of deathChildren) {
+        if (dc.type === 'DATE' && dc.value) {
+          deathDate = convertGedcomDate(dc.value);
         }
       }
     }
   }
 
-  return { xref, name, birthDate, parentXrefs: [] };
+  return { xref, name, birthDate, deathDate, birthPlace, parentXrefs: [] };
 }
 
 function parseName(rawName: string): string {
-  return rawName.replace(/\//g, '').trim() || 'Без имени';
+  return rawName.replace(/\//g, '').replace(/\s+/g, ' ').trim() || 'Без имени';
 }
 
 function convertGedcomDate(gedcomDate: string): string | null {
@@ -121,7 +133,12 @@ function convertGedcomDate(gedcomDate: string): string | null {
     SEP: '09', OCT: '10', NOV: '11', DEC: '12',
   };
 
-  const parts = gedcomDate.trim().toUpperCase().split(/\s+/);
+  const cleaned = gedcomDate
+    .trim()
+    .toUpperCase()
+    .replace(/^(ABT|ABOUT|BEF|BEFORE|AFT|AFTER|EST|CAL)\s+/, '');
+
+  const parts = cleaned.split(/\s+/);
 
   if (parts.length === 1 && /^\d{4}$/.test(parts[0])) {
     return `${parts[0]}-01-01`;

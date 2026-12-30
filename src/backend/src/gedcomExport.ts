@@ -1,11 +1,20 @@
 import { prisma } from './db';
 
-interface PersonWithParents {
-  id: number;
-  name: string;
-  birthDate: string | null;
-  parentId: number | null;
-  parent2Id: number | null;
+function formatGedcomDate(isoDate: string): string {
+  const months = [
+    'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
+    'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC',
+  ];
+
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return isoDate;
+
+  const year = match[1];
+  const monthIdx = parseInt(match[2], 10) - 1;
+  const day = parseInt(match[3], 10);
+
+  if (monthIdx < 0 || monthIdx > 11) return year;
+  return `${day} ${months[monthIdx]} ${year}`;
 }
 
 export async function generateGedcom(): Promise<string> {
@@ -13,119 +22,119 @@ export async function generateGedcom(): Promise<string> {
     orderBy: { id: 'asc' },
   });
 
-  const lines: string[] = [];
+  const lines: string[] = [
+    '0 HEAD',
+    '1 SOUR FamilyArchive',
+    '2 VERS 1.0',
+    '2 NAME Семейный архив',
+    '1 GEDC',
+    '2 VERS 5.5.1',
+    '2 FORM LINEAGE-LINKED',
+    '1 CHAR UTF-8',
+  ];
 
-  // Заголовок
-  lines.push('0 HEAD');
-  lines.push('1 SOUR FamilyArchive');
-  lines.push('2 NAME Семейный архив');
-  lines.push('1 GEDC');
-  lines.push('2 VERS 5.5');
-  lines.push('2 FORM LINEAGE-LINKED');
-  lines.push('1 CHAR UTF-8');
-  lines.push('1 DATE ' + formatGedcomDate(new Date()));
+  // Группируем детей по паре родителей
+  type FamilyGroup = {
+    parent1Id: number | null;
+    parent2Id: number | null;
+    childrenIds: number[];
+  };
 
-  // Люди
-  for (const p of persons) {
-    const xref = `@I${p.id}@`;
-    lines.push(`0 ${xref} INDI`);
-    lines.push(`1 NAME ${formatName(p.name)}`);
-
-    if (p.birthDate) {
-      lines.push('1 BIRT');
-      lines.push(`2 DATE ${toGedcomDate(p.birthDate)}`);
-    }
-
-    // Ссылки на семьи, где человек — ребёнок
-    // Найдём семью по родителям
-  }
-
-  // Семьи — группируем по парам родителей
-  const families = new Map<string, { parents: number[]; children: number[] }>();
+  const familyMap = new Map<string, FamilyGroup>();
 
   for (const p of persons) {
     if (!p.parentId && !p.parent2Id) continue;
 
-    const parentIds = [p.parentId, p.parent2Id]
-      .filter((id): id is number => id !== null)
-      .sort((a, b) => a - b);
+    const p1 = p.parentId ?? 0;
+    const p2 = p.parent2Id ?? 0;
+    const key = [p1, p2].sort((a, b) => a - b).join('-');
 
-    const key = parentIds.join('-');
-
-    if (!families.has(key)) {
-      families.set(key, { parents: parentIds, children: [] });
+    if (!familyMap.has(key)) {
+      familyMap.set(key, {
+        parent1Id: p.parentId,
+        parent2Id: p.parent2Id,
+        childrenIds: [],
+      });
     }
-    families.get(key)!.children.push(p.id);
+    familyMap.get(key)!.childrenIds.push(p.id);
   }
+
+  // Карта: personId -> список FAM xref, в которых он супруг / ребёнок
+  const personSpouseFams = new Map<number, string[]>();
+  const personChildFam = new Map<number, string>();
 
   let famIndex = 1;
-  const personToFam = new Map<number, string[]>();
+  const familyRecords: { xref: string; group: FamilyGroup }[] = [];
 
-  for (const [key, fam] of families) {
-    const famXref = `@F${famIndex}@`;
-    lines.push(`0 ${famXref} FAM`);
+  for (const group of familyMap.values()) {
+    const xref = `@F${famIndex++}@`;
+    familyRecords.push({ xref, group });
 
-    if (fam.parents[0]) {
-      lines.push(`1 HUSB @I${fam.parents[0]}@`);
-      const arr = personToFam.get(fam.parents[0]) || [];
-      arr.push(famXref);
-      personToFam.set(fam.parents[0], arr);
+    if (group.parent1Id) {
+      const list = personSpouseFams.get(group.parent1Id) || [];
+      list.push(xref);
+      personSpouseFams.set(group.parent1Id, list);
+    }
+    if (group.parent2Id) {
+      const list = personSpouseFams.get(group.parent2Id) || [];
+      list.push(xref);
+      personSpouseFams.set(group.parent2Id, list);
+    }
+    for (const childId of group.childrenIds) {
+      personChildFam.set(childId, xref);
+    }
+  }
+
+  // Записи INDI
+  for (const p of persons) {
+    lines.push(`0 @I${p.id}@ INDI`);
+    lines.push(`1 NAME ${p.name}`);
+
+    if (p.birthDate || p.birthPlace) {
+      lines.push('1 BIRT');
+      if (p.birthDate) {
+        lines.push(`2 DATE ${formatGedcomDate(p.birthDate)}`);
+      }
+      if (p.birthPlace) {
+        lines.push(`2 PLAC ${p.birthPlace}`);
+      }
     }
 
-    if (fam.parents[1]) {
-      lines.push(`1 WIFE @I${fam.parents[1]}@`);
-      const arr = personToFam.get(fam.parents[1]) || [];
-      arr.push(famXref);
-      personToFam.set(fam.parents[1], arr);
+    if (p.deathDate) {
+      lines.push('1 DEAT');
+      lines.push(`2 DATE ${formatGedcomDate(p.deathDate)}`);
     }
 
-    for (const childId of fam.children) {
+    if (p.bio) {
+      const cleanNote = p.bio.replace(/\r?\n/g, ' ');
+      lines.push(`1 NOTE ${cleanNote}`);
+    }
+
+    const fams = personSpouseFams.get(p.id) || [];
+    for (const famXref of fams) {
+      lines.push(`1 FAMS ${famXref}`);
+    }
+
+    const famc = personChildFam.get(p.id);
+    if (famc) {
+      lines.push(`1 FAMC ${famc}`);
+    }
+  }
+
+  // Записи FAM
+  for (const { xref, group } of familyRecords) {
+    lines.push(`0 ${xref} FAM`);
+    if (group.parent1Id) {
+      lines.push(`1 HUSB @I${group.parent1Id}@`);
+    }
+    if (group.parent2Id) {
+      lines.push(`1 WIFE @I${group.parent2Id}@`);
+    }
+    for (const childId of group.childrenIds) {
       lines.push(`1 CHIL @I${childId}@`);
     }
-
-    famIndex++;
   }
 
-  // Конец
   lines.push('0 TRLR');
-
   return lines.join('\n');
-}
-
-function formatName(name: string): string {
-  // Если имя из двух слов — первое как given, второе как surname
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) {
-    return `${parts[0]} //`;
-  }
-  const given = parts.slice(0, -1).join(' ');
-  const surname = parts[parts.length - 1];
-  return `${given} /${surname}/`;
-}
-
-function toGedcomDate(isoDate: string): string {
-  // "1950-01-01" → "1 JAN 1950"
-  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) return isoDate;
-
-  const [, year, month, day] = match;
-  const months = [
-    'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
-    'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC',
-  ];
-  const monthName = months[parseInt(month, 10) - 1];
-  const dayNum = parseInt(day, 10);
-
-  return `${dayNum} ${monthName} ${year}`;
-}
-
-function formatGedcomDate(date: Date): string {
-  const day = date.getDate();
-  const month = date.getMonth();
-  const year = date.getFullYear();
-  const months = [
-    'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
-    'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC',
-  ];
-  return `${day} ${months[month]} ${year}`;
 }
