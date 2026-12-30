@@ -3,7 +3,8 @@ import { ref, reactive, onMounted, computed } from 'vue';
 import axios from 'axios';
 import ErrorState from './ErrorState.vue';
 
-const API = `http://${window.location.hostname}:3000`;
+import { API_URL as API } from '../api';
+
 
 interface Stats {
   total: number;

@@ -12,6 +12,9 @@ import SettingsMenu from '../components/SettingsMenu.vue';
 import Statistics from '../components/Statistics.vue';
 import ErrorState from '../components/ErrorState.vue';
 import { RouterLink } from 'vue-router';
+import QuickCreateMenu from '../components/QuickCreateMenu.vue';
+import ChronicleView from '../components/ChronicleView.vue';
+
 
 import '@vue-flow/core/dist/style.css';
 import '@vue-flow/core/dist/theme-default.css';
@@ -26,7 +29,8 @@ interface Person {
   children: Person[];
 }
 
-const API = `http://${window.location.hostname}:3000`;
+import { API_URL as API } from '../api';
+
 
 // Цвет связей: средний тон, читается и на светлой, и на тёмной теме
 const EDGE_COLOR = '#777777';
@@ -48,7 +52,20 @@ const selectedFile = ref<File | null>(null);
 
 const editingPerson = ref<Person | null>(null);
 
-const activeTab = ref<'tree' | 'audio' | 'stats'>('tree');
+const activeTab = ref<'tree' | 'chronicle' | 'audio' | 'stats'>('tree');
+const chronicleRef = ref<InstanceType<typeof ChronicleView> | null>(null);
+const nameInputEl = ref<HTMLInputElement | null>(null);
+
+function handleArchiveCreated() {
+  activeTab.value = 'chronicle';
+  chronicleRef.value?.loadAll();
+}
+
+function handleFocusPerson() {
+  activeTab.value = 'tree';
+  setTimeout(() => nameInputEl.value?.focus(), 50);
+}
+
 
 // Поиск
 const { setCenter, fitView, viewport } = useVueFlow();
@@ -352,6 +369,9 @@ async function savePerson(data: {
   id: number;
   name: string;
   birthDate: string | null;
+  deathDate: string | null;
+  birthPlace: string | null;
+  bio: string | null;
   parentId: number | null;
   parent2Id: number | null;
 }) {
@@ -359,6 +379,9 @@ async function savePerson(data: {
     await axios.put(`${API}/persons/${data.id}`, {
       name: data.name,
       birthDate: data.birthDate,
+      deathDate: data.deathDate,
+      birthPlace: data.birthPlace,
+      bio: data.bio,
       parentId: data.parentId,
       parent2Id: data.parent2Id,
     });
@@ -369,6 +392,7 @@ async function savePerson(data: {
     console.error(e);
   }
 }
+
 
 async function deletePerson(id: number) {
   const person = flatPersons.value.find((p) => p.id === id);
@@ -412,10 +436,18 @@ onMounted(() => {
         </svg>
         <span>Семейный архив</span>
       </RouterLink>
-      <SettingsMenu />
+         <div style="display: flex; align-items: center; gap: 10px;">
+     <QuickCreateMenu
+       :persons="flatPersons"
+       @created="handleArchiveCreated"
+       @focus-person="handleFocusPerson"
+     />
+     <SettingsMenu />
+   </div>
+
     </header>
 
-    <div class="tabs" role="tablist">
+      <div class="tabs" role="tablist">
       <button
         :class="['tab', { active: activeTab === 'tree' }]"
         role="tab"
@@ -430,6 +462,22 @@ onMounted(() => {
         </svg>
         Дерево
       </button>
+
+      <button
+        :class="['tab', { active: activeTab === 'chronicle' }]"
+        role="tab"
+        :aria-selected="activeTab === 'chronicle'"
+        @click="activeTab = 'chronicle'"
+      >
+        <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M8 6h12M8 12h12M8 18h12" />
+          <circle cx="4" cy="6" r="1.2" />
+          <circle cx="4" cy="12" r="1.2" />
+          <circle cx="4" cy="18" r="1.2" />
+        </svg>
+        Хроника
+      </button>
+
       <button
         :class="['tab', { active: activeTab === 'audio' }]"
         role="tab"
@@ -441,6 +489,7 @@ onMounted(() => {
         </svg>
         Аудио
       </button>
+
       <button
         :class="['tab', { active: activeTab === 'stats' }]"
         role="tab"
@@ -466,6 +515,7 @@ onMounted(() => {
         {{ exporting ? 'Готовлю PNG…' : 'Скачать PNG' }}
       </button>
     </div>
+
 
     <template v-if="activeTab === 'tree'">
       <div class="search-bar">
@@ -549,6 +599,7 @@ onMounted(() => {
 
     <AudioLibrary v-else-if="activeTab === 'audio'" />
     <Statistics v-else-if="activeTab === 'stats'" />
+     <ChronicleView v-else-if="activeTab === 'chronicle'" ref="chronicleRef" />
 
     <EditPersonModal
       :person="editingPerson"

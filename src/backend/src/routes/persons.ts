@@ -6,49 +6,105 @@ import fs from 'fs';
 import { parseGedcomFile } from '../gedcom';
 import { generateGedcom } from '../gedcomExport';
 
-// Папка для загрузок фото
 const uploadDir = path.join(__dirname, '../../uploads');
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
 
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadDir);
-  },
+  destination: (_req, _file, cb) => cb(null, uploadDir),
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname);
     cb(null, `person-${req.params.id}-${Date.now()}${ext}`);
   },
 });
 
-const upload = multer({ storage });
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
 
-// Настройка для аудио
 const audioDir = path.join(__dirname, '../../uploads/audio');
 if (!fs.existsSync(audioDir)) {
   fs.mkdirSync(audioDir, { recursive: true });
 }
 
 const audioStorage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, audioDir);
-  },
+  destination: (_req, _file, cb) => cb(null, audioDir),
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname);
     cb(null, `audio-person-${req.params.id}-${Date.now()}${ext}`);
   },
 });
 
-const uploadAudio = multer({ storage: audioStorage });
+const uploadAudio = multer({
+  storage: audioStorage,
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
 
-// Настройка для GEDCOM (в память)
-const uploadGedcom = multer({ storage: multer.memoryStorage() });
+const docDir = path.join(__dirname, '../../uploads/documents');
+if (!fs.existsSync(docDir)) {
+  fs.mkdirSync(docDir, { recursive: true });
+}
+
+const docStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, docDir),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    cb(null, `doc-person-${req.params.id}-${Date.now()}${ext}`);
+  },
+});
+
+const uploadDoc = multer({
+  storage: docStorage,
+  limits: { fileSize: 15 * 1024 * 1024 },
+});
+
+const uploadGedcom = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
 
 const router = Router();
 
+function removeFileIfExists(relativeUrl: string | null | undefined) {
+  if (!relativeUrl) return;
+  const filePath = path.join(__dirname, '../../', relativeUrl);
+  if (fs.existsSync(filePath)) {
+    try {
+      fs.unlinkSync(filePath);
+    } catch (e) {
+      console.error('Ошибка удаления файла:', filePath, e);
+    }
+  }
+}
+
+async function hasCycle(personId: number, candidateParentId: number | null | undefined): Promise<boolean> {
+  if (!candidateParentId) return false;
+  if (personId === candidateParentId) return true;
+
+  const all = await prisma.person.findMany({
+    select: { id: true, parentId: true, parent2Id: true },
+  });
+  const map = new Map(all.map((p) => [p.id, p]));
+  const visited = new Set<number>();
+  const stack: number[] = [candidateParentId];
+
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current === personId) return true;
+    if (visited.has(current)) continue;
+    visited.add(current);
+
+    const node = map.get(current);
+    if (node?.parentId) stack.push(node.parentId);
+    if (node?.parent2Id) stack.push(node.parent2Id);
+  }
+  return false;
+}
+
 // GET /persons — список
-router.get('/', async (req: Request, res: Response) => {
+router.get('/', async (_req: Request, res: Response) => {
   const persons = await prisma.person.findMany({
     orderBy: { id: 'asc' },
   });
@@ -56,12 +112,12 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // GET /persons/tree — дерево
-router.get('/tree', async (req: Request, res: Response) => {
+router.get('/tree', async (_req: Request, res: Response) => {
   const persons = await prisma.person.findMany({
     orderBy: { id: 'asc' },
   });
 
-  type TreeNode = typeof persons[number] & { children: TreeNode[] };
+  type TreeNode = (typeof persons)[number] & { children: TreeNode[] };
   const map = new Map<number, TreeNode>();
   const roots: TreeNode[] = [];
 
@@ -92,7 +148,6 @@ router.get('/tree', async (req: Request, res: Response) => {
 
 // POST /persons/import/gedcom — импорт GEDCOM
 router.post('/import/gedcom', uploadGedcom.single('gedcom'), async (req: Request, res: Response) => {
-
   if (!req.file) {
     return res.status(400).json({ error: 'Файл не загружен' });
   }
@@ -100,26 +155,24 @@ router.post('/import/gedcom', uploadGedcom.single('gedcom'), async (req: Request
   try {
     const { persons } = parseGedcomFile(req.file.buffer);
 
-
     if (persons.length === 0) {
       return res.status(400).json({ error: 'Файл пуст или не содержит людей' });
     }
 
     const xrefToId = new Map<string, number>();
 
-    // Сначала создаём всех людей БЕЗ родителей
     for (const p of persons) {
       const created = await prisma.person.create({
         data: {
           name: p.name,
           birthDate: p.birthDate,
+          deathDate: p.deathDate ?? null,
+          birthPlace: p.birthPlace ?? null,
         },
       });
       xrefToId.set(p.xref, created.id);
     }
 
-
-    // Затем связываем с родителями
     for (const p of persons) {
       const childId = xrefToId.get(p.xref);
       if (!childId) continue;
@@ -138,13 +191,12 @@ router.post('/import/gedcom', uploadGedcom.single('gedcom'), async (req: Request
       }
     }
 
-
     res.json({
       success: true,
       imported: persons.length,
     });
   } catch (error) {
-    console.error('❌ GEDCOM import error:', error);
+    console.error('GEDCOM import error:', error);
     res.status(500).json({
       error: 'Не удалось распарсить GEDCOM',
       details: error instanceof Error ? error.message : String(error),
@@ -153,10 +205,9 @@ router.post('/import/gedcom', uploadGedcom.single('gedcom'), async (req: Request
 });
 
 // GET /persons/export/gedcom — экспорт GEDCOM
-router.get('/export/gedcom', async (req: Request, res: Response) => {
+router.get('/export/gedcom', async (_req: Request, res: Response) => {
   try {
     const gedcom = await generateGedcom();
-
     const filename = `family-archive-${Date.now()}.ged`;
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -179,6 +230,11 @@ router.post('/:id/photo', upload.single('photo'), async (req: Request, res: Resp
   const photoUrl = `/uploads/${req.file.filename}`;
 
   try {
+    const existing = await prisma.person.findUnique({ where: { id } });
+    if (existing?.photoUrl) {
+      removeFileIfExists(existing.photoUrl);
+    }
+
     const updated = await prisma.person.update({
       where: { id },
       data: { photoUrl },
@@ -192,14 +248,30 @@ router.post('/:id/photo', upload.single('photo'), async (req: Request, res: Resp
 
 // POST /persons — добавить
 router.post('/', async (req: Request, res: Response) => {
-  const { name, birthDate, parentId, parent2Id } = req.body as {
+  const { name, birthDate, deathDate, birthPlace, bio, parentId, parent2Id } = req.body as {
     name: string;
-    birthDate?: string;
-    parentId?: number;
-    parent2Id?: number;
+    birthDate?: string | null;
+    deathDate?: string | null;
+    birthPlace?: string | null;
+    bio?: string | null;
+    parentId?: number | null;
+    parent2Id?: number | null;
   };
+
+  if (!name || !name.trim()) {
+    return res.status(400).json({ error: 'Имя обязательно' });
+  }
+
   const newPerson = await prisma.person.create({
-    data: { name, birthDate, parentId, parent2Id },
+    data: {
+      name: name.trim(),
+      birthDate: birthDate || null,
+      deathDate: deathDate || null,
+      birthPlace: birthPlace?.trim() || null,
+      bio: bio?.trim() || null,
+      parentId: parentId ?? null,
+      parent2Id: parent2Id ?? null,
+    },
   });
   res.status(201).json(newPerson);
 });
@@ -207,19 +279,29 @@ router.post('/', async (req: Request, res: Response) => {
 // PUT /persons/:id — обновить
 router.put('/:id', async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  const { name, birthDate, parentId, parent2Id } = req.body as {
+  const { name, birthDate, deathDate, birthPlace, bio, parentId, parent2Id } = req.body as {
     name?: string;
     birthDate?: string | null;
+    deathDate?: string | null;
+    birthPlace?: string | null;
+    bio?: string | null;
     parentId?: number | null;
     parent2Id?: number | null;
   };
 
   try {
+    if (await hasCycle(id, parentId) || await hasCycle(id, parent2Id)) {
+      return res.status(400).json({ error: 'Нельзя указать потомка в качестве родителя (цикл в дереве)' });
+    }
+
     const updated = await prisma.person.update({
       where: { id },
       data: {
-        ...(name !== undefined && { name }),
+        ...(name !== undefined && { name: name.trim() }),
         ...(birthDate !== undefined && { birthDate }),
+        ...(deathDate !== undefined && { deathDate }),
+        ...(birthPlace !== undefined && { birthPlace: birthPlace?.trim() || null }),
+        ...(bio !== undefined && { bio: bio?.trim() || null }),
         ...(parentId !== undefined && { parentId }),
         ...(parent2Id !== undefined && { parent2Id }),
       },
@@ -271,11 +353,7 @@ router.delete('/:id/audios/:audioId', async (req: Request, res: Response) => {
     const audio = await prisma.audio.findUnique({ where: { id: audioId } });
     if (!audio) return res.status(404).json({ error: 'Audio not found' });
 
-    const filePath = path.join(__dirname, '../../', audio.url);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
-
+    removeFileIfExists(audio.url);
     await prisma.audio.delete({ where: { id: audioId } });
     res.status(204).send();
   } catch (error) {
@@ -284,15 +362,85 @@ router.delete('/:id/audios/:audioId', async (req: Request, res: Response) => {
   }
 });
 
-// DELETE /persons/:id — удалить
+// POST /persons/:id/documents — загрузить архивный документ/фото
+router.post('/:id/documents', uploadDoc.single('document'), async (req: Request, res: Response) => {
+  const personId = Number(req.params.id);
+  const { title, year } = req.body as { title?: string; year?: string };
+
+  if (!req.file) {
+    return res.status(400).json({ error: 'Файл не загружен' });
+  }
+
+  const url = `/uploads/documents/${req.file.filename}`;
+
+  try {
+    const doc = await prisma.document.create({
+      data: {
+        personId,
+        url,
+        title: title?.trim() || null,
+        year: year?.trim() || null,
+      },
+    });
+    res.status(201).json(doc);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Не удалось сохранить документ' });
+  }
+});
+
+// GET /persons/:id/documents — список архивных документов
+router.get('/:id/documents', async (req: Request, res: Response) => {
+  const personId = Number(req.params.id);
+  const docs = await prisma.document.findMany({
+    where: { personId },
+    orderBy: { createdAt: 'desc' },
+  });
+  res.json(docs);
+});
+
+// DELETE /persons/:id/documents/:docId — удалить архивный документ
+router.delete('/:id/documents/:docId', async (req: Request, res: Response) => {
+  const docId = Number(req.params.docId);
+
+  try {
+    const doc = await prisma.document.findUnique({ where: { id: docId } });
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+
+    removeFileIfExists(doc.url);
+    await prisma.document.delete({ where: { id: docId } });
+    res.status(204).send();
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Не удалось удалить документ' });
+  }
+});
+
+// DELETE /persons/:id — удалить человека вместе с медиафайлами
 router.delete('/:id', async (req: Request, res: Response) => {
   const id = Number(req.params.id);
   try {
+    const person = await prisma.person.findUnique({
+      where: { id },
+      include: { audios: true, documents: true },
+    });
+    if (!person) return res.status(404).json({ error: 'Person not found' });
+
+    removeFileIfExists(person.photoUrl);
+    for (const audio of person.audios) {
+      removeFileIfExists(audio.url);
+    }
+    for (const doc of person.documents) {
+      removeFileIfExists(doc.url);
+    }
+
     await prisma.person.delete({ where: { id } });
     res.status(204).send();
   } catch (error) {
-    res.status(404).json({ error: 'Person not found' });
+    console.error(error);
+    res.status(500).json({ error: 'Не удалось удалить человека' });
   }
 });
 
 export default router;
+

@@ -96,6 +96,7 @@ pnpm-debug.log*
 *.pid.lock
 *.dump
 *.sql
+!src/backend/prisma/migrations/**/*.sql
 *.sqlite
 *.sqlite3
 
@@ -228,3 +229,11 @@ _minted-*
 ~*.xls*
 ~*.ppt*
 *.tmp
+# ------------------------------------------------------------------------------
+# 8. Данные приложения (SQLite, миграции и медиафайлы)
+# ------------------------------------------------------------------------------
+!src/backend/prisma/migrations/**/*.sql
+src/backend/prisma/*.db
+src/backend/prisma/*.db-journal
+src/backend/uploads/*
+!src/backend/uploads/.gitkeep

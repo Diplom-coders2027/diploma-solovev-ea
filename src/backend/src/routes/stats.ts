@@ -3,7 +3,7 @@ import { prisma } from '../db';
 
 const router = Router();
 
-router.get('/', async (req: Request, res: Response) => {
+router.get('/', async (_req: Request, res: Response) => {
   try {
     const persons = await prisma.person.findMany({
       orderBy: { id: 'asc' },
@@ -42,15 +42,19 @@ router.get('/', async (req: Request, res: Response) => {
       ? Math.round(ages.reduce((a, b) => a + b, 0) / ages.length)
       : 0;
 
-    // Поколения
+    // Поколения (с защитой от зацикливания)
     const generationMap = new Map<number, number>();
+    const visiting = new Set<number>();
     const idToPerson = new Map(persons.map((p) => [p.id, p]));
 
     function getGeneration(id: number): number {
       if (generationMap.has(id)) return generationMap.get(id)!;
+      if (visiting.has(id)) return 0;
+
       const p = idToPerson.get(id);
       if (!p) return 0;
 
+      visiting.add(id);
       let gen = 0;
       if (p.parentId && idToPerson.has(p.parentId)) {
         gen = Math.max(gen, getGeneration(p.parentId) + 1);
@@ -58,6 +62,8 @@ router.get('/', async (req: Request, res: Response) => {
       if (p.parent2Id && idToPerson.has(p.parent2Id)) {
         gen = Math.max(gen, getGeneration(p.parent2Id) + 1);
       }
+      visiting.delete(id);
+
       generationMap.set(id, gen);
       return gen;
     }
@@ -67,17 +73,19 @@ router.get('/', async (req: Request, res: Response) => {
       maxGeneration = Math.max(maxGeneration, getGeneration(p.id));
     }
 
-    // Дни рождения
+    // Дни рождения в текущем месяце
     const currentMonth = today.getMonth();
-    const birthdaysThisMonth = persons.filter((p) => {
-      if (!p.birthDate) return false;
-      const birth = new Date(p.birthDate);
-      if (isNaN(birth.getTime())) return false;
-      return birth.getMonth() === currentMonth;
-    }).map((p) => ({
-      name: p.name,
-      birthDate: p.birthDate,
-    }));
+    const birthdaysThisMonth = persons
+      .filter((p) => {
+        if (!p.birthDate) return false;
+        const birth = new Date(p.birthDate);
+        if (isNaN(birth.getTime())) return false;
+        return birth.getMonth() === currentMonth;
+      })
+      .map((p) => ({
+        name: p.name,
+        birthDate: p.birthDate,
+      }));
 
     // Топ фамилий
     const surnameCount = new Map<string, number>();
@@ -95,7 +103,7 @@ router.get('/', async (req: Request, res: Response) => {
 
     res.json({
       total,
-      generations: maxGeneration + 1,
+      generations: total > 0 ? maxGeneration + 1 : 0,
       avgAge,
       oldest,
       youngest,
